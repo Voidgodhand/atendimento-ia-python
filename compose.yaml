@@ -1,0 +1,54 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-conhecimento}
+      POSTGRES_USER: ${POSTGRES_USER:-atendimento}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-atendimento_dev}
+    volumes:
+      - conhecimento_pgdata:/var/lib/postgresql/data
+      - ./database/init.sql:/docker-entrypoint-initdb.d/001-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  conhecimento:
+    build: .
+    image: atendimento-ia-python:local
+    command: ["uvicorn", "app.knowledge.server:app", "--host", "0.0.0.0", "--port", "8001", "--workers", "1"]
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-atendimento}:${POSTGRES_PASSWORD:-atendimento_dev}@db:5432/${POSTGRES_DB:-conhecimento}
+      EMBEDDING_DIMENSOES: ${EMBEDDING_DIMENSOES:-1536}
+    ports:
+      - "127.0.0.1:${CONHECIMENTO_PORTA_HOST:-8001}:8001"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  api:
+    build: .
+    image: atendimento-ia-python:local
+    ports:
+      - "127.0.0.1:${PORTA_HOST:-8000}:8000"
+    environment:
+      IA_MODO: ${IA_MODO:-openai}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODELO: ${OPENAI_MODELO:-}
+      OPENAI_EMBEDDING_MODELO: ${OPENAI_EMBEDDING_MODELO:-text-embedding-3-small}
+      EMBEDDING_DIMENSOES: ${EMBEDDING_DIMENSOES:-1536}
+      CONHECIMENTO_MCP_URL: http://conhecimento:8001/mcp
+      DATABASE_URL: postgresql://${POSTGRES_USER:-atendimento}:${POSTGRES_PASSWORD:-atendimento_dev}@db:5432/${POSTGRES_DB:-conhecimento}
+    depends_on:
+      conhecimento:
+        condition: service_healthy
+
+volumes:
+  conhecimento_pgdata:
