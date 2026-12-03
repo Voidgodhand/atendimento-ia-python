@@ -1,7 +1,7 @@
 from uuid import UUID, uuid4
 
 from app.knowledge.modelos import TrechoConhecimento
-from app.repositories.conversas import ParConversa, RepositorioConversas
+from app.repositories.conversas import ParConversa, RepositorioMemoria
 from app.services.conhecimento import RecuperadorConhecimento
 from app.services.embeddings import ProvedorEmbedding
 from app.services.erros import ErroAtendimento
@@ -15,7 +15,7 @@ class ConversaNaoEncontrada(Exception):
 class AtendimentoService:
     def __init__(
         self,
-        repositorio: RepositorioConversas,
+        repositorio: RepositorioMemoria,
         provedor: ProvedorTexto,
         embeddings: ProvedorEmbedding,
         conhecimento: RecuperadorConhecimento,
@@ -31,29 +31,24 @@ class AtendimentoService:
         mensagem: str,
         conversa_id: UUID | None,
     ) -> tuple[UUID, str]:
-        if conversa_id is not None:
-            if not self.repositorio.existe(conversa_id):
+        nome = nome.strip()
+        lock = self.repositorio.obter_lock(nome)
+        async with lock:
+            if conversa_id is not None and not await (
+                self.repositorio.existe_conversa(nome, conversa_id)
+            ):
                 raise ConversaNaoEncontrada
 
-            lock = self.repositorio.obter_lock(conversa_id)
-            async with lock:
-                if not self.repositorio.existe(conversa_id):
-                    raise ConversaNaoEncontrada
-                historico = self.repositorio.obter_historico(conversa_id)
-                resposta = await self._gerar(nome, mensagem, historico)
-                self.repositorio.adicionar(
-                    conversa_id,
-                    ParConversa(pergunta=mensagem, resposta=resposta),
-                )
-                return conversa_id, resposta
-
-        conversa_id = uuid4()
-        resposta = await self._gerar(nome, mensagem, [])
-        self.repositorio.adicionar(
-            conversa_id,
-            ParConversa(pergunta=mensagem, resposta=resposta),
-        )
-        return conversa_id, resposta
+            historico = await self.repositorio.obter_historico(nome)
+            if conversa_id is None:
+                conversa_id = uuid4()
+            resposta = await self._gerar(nome, mensagem, historico)
+            await self.repositorio.adicionar(
+                nome,
+                conversa_id,
+                ParConversa(pergunta=mensagem, resposta=resposta),
+            )
+            return conversa_id, resposta
 
     async def _gerar(
         self,

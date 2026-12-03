@@ -15,7 +15,7 @@ Use [01-especificacao.md](01-especificacao.md) como fonte das regras de negócio
 
 ## Etapa 3 — Testes da API base
 
-- [x] **T06 — Automatizar a validação do fluxo base.** Cobrir saúde, OpenAPI, criação e continuidade de conversa, isolamento por UUID, últimos cinco pares em ordem, UUID desconhecido, limites da mensagem e falhas de geração sem gravação. Cobrir falha na criação e na continuação e confirmar memória limpa ao criar outra instância da aplicação. **Depende de** T04. **Rastreio** RF-01 a RF-03, RF-06, RF-08, RF-09, RNF-01, RNF-04. **Conclui quando** `python -m pytest -q` passa sem chave e sem rede.
+- [x] **T06 — Automatizar a validação do fluxo base.** Cobrir saúde, OpenAPI, criação e continuidade de conversa, isolamento por UUID, últimos cinco pares em ordem, UUID desconhecido, limites da mensagem e falhas de geração sem gravação. Cobrir falha na criação e na continuação e confirmar memória limpa ao criar outra instância da aplicação (critério da versão base, substituído pela persistência MongoDB em T12). **Depende de** T04. **Rastreio** RF-01 a RF-03, RF-06, RF-08, RF-09, RNF-01, RNF-04. **Conclui quando** `python -m pytest -q` passa sem chave e sem rede.
 
 ## Etapa 4 — Base de conhecimento e RAG
 
@@ -28,6 +28,13 @@ Use [01-especificacao.md](01-especificacao.md) como fonte das regras de negócio
 
 - [x] **T07 — Documentar execução e executar o roteiro de demonstração.** Atualizar o README com variáveis, inicialização dos serviços, ingestão, endereços de saúde/Swagger, uso do UUID e limitações. Executar testes automatizados com provedores substituídos e validar o fluxo Docker com MCP e PostgreSQL reais. **Depende de** T06 e T11. **Rastreio** RNF-01 a RNF-05. **Conclui quando** o roteiro documentado sobe a aplicação RAG, popula a base e comprova recuperação de contexto antes da geração.
 
-## Estado e próximas alterações
+## Estado
 
-Todas as tarefas desta lista estão concluídas e verificadas. O serviço de atendimento exige OpenAI e recuperação MCP/pgvector em runtime; para testes automatizados, os clientes OpenAI e MCP são substituídos por doubles controlados, sem caminho de simulação exposto pela API. Para evoluções futuras, acrescente tarefas com critério de conclusão testável, dependências explícitas e rastreio para os requisitos.
+As tarefas T01–T11 registram a entrega verificada até a integração RAG. T12–T13 implementam e validam a memória conversacional persistente em MongoDB, substituindo a memória temporária da versão inicial. O serviço de atendimento exige OpenAI e recuperação MCP/pgvector em runtime; para testes automatizados, os clientes externos devem ser substituídos por doubles controlados, sem caminho de simulação exposto pela API.
+
+## Etapa 6 — Memória conversacional persistente
+
+- [x] **T12 — Persistir e recuperar interações no MongoDB.** Adicionar o MongoDB ao Compose com volume persistente e configurar a conexão da API de atendimento. Substituir a memória temporária por persistência de interações completas com nome normalizado, `conversa_id`, pergunta, resposta e data/hora. Consultar as cinco interações mais recentes pelo nome exato (trim, sensível a maiúsculas/minúsculas), inclusive entre UUIDs diferentes, e incluí-las no prompt em ordem cronológica. Validar que um UUID de continuação pertence ao mesmo nome. **Depende de** T10 e T11. **Rastreio** RF-02, RF-06, RF-08, RF-10, RNF-02, RNF-04, RNF-06. **Conclui quando** a API usa o MongoDB para memória em runtime, a persistência sobrevive a reinicializações e nenhuma interação parcial é gravada. **Verificado** com MongoDB do Compose, incluindo leitura após recriar o cliente Mongo.
+- [x] **T13 — Testar memória persistente e falhas MongoDB.** Cobrir consulta das cinco interações corretas e ordem do contexto, isolamento por nomes diferentes, compartilhamento entre UUIDs do mesmo nome, UUID inexistente ou associado a outro nome, persistência após recriar a aplicação e erros/timeouts de leitura ou gravação sem resposta de sucesso. **Depende de** T12. **Rastreio** RF-02, RF-08, RF-10, RNF-04, RNF-06. **Conclui quando** os testes automatizados verificam esses casos sem credenciais reais nem chamadas externas e os testes locais confirmam persistência no MongoDB do Compose. **Verificado** pela suíte pytest e pelo teste de integração local com o serviço MongoDB.
+
+Todas as tarefas T01–T13 estão concluídas. A API grava somente interações completas no MongoDB e recupera as cinco mais recentes por nome normalizado; o `conversa_id` é validado contra esse nome e nomes diferentes permanecem isolados.

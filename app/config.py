@@ -19,6 +19,9 @@ class Configuracao:
     database_url: str = (
         "postgresql://atendimento:atendimento_dev@db:5432/conhecimento"
     )
+    mongodb_url: str = "mongodb://mongo:27017"
+    mongodb_database: str = "atendimento"
+    mongodb_collection: str = "interacoes"
 
     def __post_init__(self) -> None:
         if self.ia_modo != "openai":
@@ -41,6 +44,12 @@ class Configuracao:
             )
         if not self.openai_embedding_modelo.strip():
             raise ValueError("OPENAI_EMBEDDING_MODELO não pode ser vazio.")
+        if not self.mongodb_url.strip():
+            raise ValueError("MONGODB_URL não pode ser vazio.")
+        if not self.mongodb_database.strip():
+            raise ValueError("MONGODB_DATABASE não pode ser vazio.")
+        if not self.mongodb_collection.strip():
+            raise ValueError("MONGODB_COLLECTION não pode ser vazio.")
 
     @classmethod
     def do_ambiente(cls) -> "Configuracao":
@@ -67,5 +76,17 @@ class Configuracao:
             database_url=os.getenv(
                 "DATABASE_URL",
                 "postgresql://atendimento:atendimento_dev@db:5432/conhecimento",
+            ).strip(),
+            mongodb_url=os.getenv(
+                "MONGODB_URL",
+                "mongodb://mongo:27017",
+            ).strip(),
+            mongodb_database=os.getenv(
+                "MONGODB_DATABASE",
+                "atendimento",
+            ).strip(),
+            mongodb_collection=os.getenv(
+                "MONGODB_COLLECTION",
+                "interacoes",
             ).strip(),
         )

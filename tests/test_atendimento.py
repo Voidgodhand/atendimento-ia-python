@@ -1,3 +1,4 @@
+import asyncio
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -7,10 +8,49 @@ from fastapi.testclient import TestClient
 from app.config import Configuracao
 from app.knowledge.modelos import TrechoConhecimento
 from app.main import create_app
-from app.repositories.conversas import ParConversa, RepositorioConversas
+from app.repositories.conversas import ParConversa
 from app.services.atendimento import AtendimentoService
 from app.services.erros import ErroAtendimento
 from app.services.provedores import ProvedorOpenAI
+
+
+class RepositorioEmMemoria:
+    def __init__(self):
+        self.interacoes: list[tuple[str, UUID, ParConversa]] = []
+        self.falha: str | None = None
+        self._locks = {}
+
+    def obter_lock(self, nome):
+        if nome not in self._locks:
+            self._locks[nome] = asyncio.Lock()
+        return self._locks[nome]
+
+    async def existe_conversa(self, nome, conversa_id):
+        if self.falha == "leitura":
+            raise ErroAtendimento("falha simulada de leitura")
+        return any(
+            nome_registrado == nome
+            and id_registrado == conversa_id
+            for nome_registrado, id_registrado, _ in self.interacoes
+        )
+
+    async def obter_historico(self, nome):
+        if self.falha == "leitura":
+            raise ErroAtendimento("falha simulada de leitura")
+        interacoes = [
+            par
+            for nome_registrado, _, par in self.interacoes
+            if nome_registrado == nome
+        ]
+        return interacoes[-5:]
+
+    async def adicionar(self, nome, conversa_id, par):
+        if self.falha == "gravacao":
+            raise ErroAtendimento("falha simulada de gravação")
+        self.interacoes.append((nome, conversa_id, par))
+
+    async def fechar(self):
+        return None
 
 
 class ProvedorFalha:
@@ -64,16 +104,18 @@ def criar_app_teste(
     embeddings=None,
     conhecimento=None,
 ):
+    repositorio = repositorio if repositorio is not None else RepositorioEmMemoria()
     app = create_app(
         Configuracao(
             ia_modo="openai",
             openai_api_key="test-key",
             openai_modelo="test-model",
-        )
+        ),
+        repositorio=repositorio,
     )
     eventos = []
     app.state.atendimento_service = AtendimentoService(
-        repositorio if repositorio is not None else RepositorioConversas(),
+        repositorio,
         provedor if provedor is not None else ProvedorCaptura(),
         embeddings if embeddings is not None else EmbeddingsCaptura(eventos),
         conhecimento
@@ -153,15 +195,19 @@ def test_criar_e_continuar_conversa():
         assert len(captura.chamadas[1][2]) == 1
 
 
-def test_nova_instancia_da_aplicacao_tem_memoria_limpa():
-    with TestClient(criar_app_teste()) as client:
+def test_memoria_persiste_ao_criar_nova_instancia_da_aplicacao():
+    repositorio = RepositorioEmMemoria()
+    with TestClient(criar_app_teste(repositorio=repositorio)) as client:
         criada = client.post(
             "/api/v1/atendimentos",
             json={"nome": "Ana", "mensagem": "Primeira instancia"},
         ).json()
 
-    with TestClient(criar_app_teste()) as client:
-        desconhecida = client.post(
+    captura = ProvedorCaptura()
+    with TestClient(
+        criar_app_teste(repositorio=repositorio, provedor=captura)
+    ) as client:
+        continuacao = client.post(
             "/api/v1/atendimentos",
             json={
                 "nome": "Ana",
@@ -170,7 +216,10 @@ def test_nova_instancia_da_aplicacao_tem_memoria_limpa():
             },
         )
 
-    assert desconhecida.status_code == 404
+    assert continuacao.status_code == 200
+    assert captura.chamadas[0][2] == [
+        ParConversa("Primeira instancia", "Resposta 1")
+    ]
 
 
 def test_uuid_desconhecido_retorna_404():
@@ -189,15 +238,18 @@ def test_uuid_desconhecido_retorna_404():
 
 
 def test_falha_na_continuacao_nao_grava_turno_nem_nova_conversa():
-    repositorio = RepositorioConversas()
+    repositorio = RepositorioEmMemoria()
     app = criar_app_teste(
         provedor=ProvedorFalha(),
         repositorio=repositorio,
     )
     conversa_id = uuid4()
-    repositorio.adicionar(
-        conversa_id,
-        ParConversa("pergunta anterior", "resposta anterior"),
+    asyncio.run(
+        repositorio.adicionar(
+            "Ana",
+            conversa_id,
+            ParConversa("pergunta anterior", "resposta anterior"),
+        )
     )
 
     with TestClient(app) as client:
@@ -211,10 +263,10 @@ def test_falha_na_continuacao_nao_grava_turno_nem_nova_conversa():
         )
 
     assert response.status_code == 503
-    assert repositorio.obter_historico(conversa_id) == [
+    assert asyncio.run(repositorio.obter_historico("Ana")) == [
         ParConversa("pergunta anterior", "resposta anterior")
     ]
-    assert list(repositorio._conversas) == [conversa_id]
+    assert [item[1] for item in repositorio.interacoes] == [conversa_id]
 
 
 def test_historicos_sao_isolados_e_limitados_a_cinco_pares():
@@ -263,9 +315,78 @@ def test_historicos_sao_isolados_e_limitados_a_cinco_pares():
         assert cont_b["conversa_id"] == segunda["conversa_id"]
 
 
+def test_nome_compartilha_historico_entre_conversas_e_respeita_caixa():
+    captura = ProvedorCaptura()
+    app = criar_app_teste(provedor=captura)
+
+    with TestClient(app) as client:
+        primeira = client.post(
+            "/api/v1/atendimentos",
+            json={"nome": "Ana", "mensagem": "Pergunta inicial"},
+        ).json()
+        segunda = client.post(
+            "/api/v1/atendimentos",
+            json={"nome": "Ana", "mensagem": "Nova conversa"},
+        ).json()
+        caixa_diferente = client.post(
+            "/api/v1/atendimentos",
+            json={"nome": "ANA", "mensagem": "Outro usuário"},
+        ).json()
+
+    assert segunda["conversa_id"] != primeira["conversa_id"]
+    assert captura.chamadas[1][2] == [
+        ParConversa("Pergunta inicial", "Resposta 1")
+    ]
+    assert captura.chamadas[2][2] == []
+    assert caixa_diferente["conversa_id"] != segunda["conversa_id"]
+
+
+def test_uuid_de_outra_pessoa_retorna_404():
+    repositorio = RepositorioEmMemoria()
+    conversa_id = uuid4()
+    asyncio.run(
+        repositorio.adicionar(
+            "Ana",
+            conversa_id,
+            ParConversa("pergunta", "resposta"),
+        )
+    )
+
+    with TestClient(criar_app_teste(repositorio=repositorio)) as client:
+        response = client.post(
+            "/api/v1/atendimentos",
+            json={
+                "nome": "Bia",
+                "conversa_id": str(conversa_id),
+                "mensagem": "Pergunta",
+            },
+        )
+
+    assert response.status_code == 404
+
+
+@pytest.mark.parametrize("falha", ["leitura", "gravacao"])
+def test_falha_mongodb_retorna_503_sem_confirmar_atendimento(falha):
+    repositorio = RepositorioEmMemoria()
+    repositorio.falha = falha
+    captura = ProvedorCaptura()
+
+    with TestClient(
+        criar_app_teste(repositorio=repositorio, provedor=captura)
+    ) as client:
+        response = client.post(
+            "/api/v1/atendimentos",
+            json={"nome": "Ana", "mensagem": "Pergunta"},
+        )
+
+    assert response.status_code == 503
+    assert len(repositorio.interacoes) == 0
+    assert len(captura.chamadas) == (1 if falha == "gravacao" else 0)
+
+
 @pytest.mark.parametrize("falha", ["embedding", "conhecimento", "geracao"])
 def test_falha_rag_retorna_503_sem_gravar_turno(falha):
-    repositorio = RepositorioConversas()
+    repositorio = RepositorioEmMemoria()
     eventos = []
     provedor = ProvedorFalha() if falha == "geracao" else ProvedorCaptura()
     embeddings = EmbeddingsCaptura(
@@ -290,7 +411,7 @@ def test_falha_rag_retorna_503_sem_gravar_turno(falha):
         )
 
     assert response.status_code == 503
-    assert repositorio._conversas == {}
+    assert repositorio.interacoes == []
     if falha == "embedding":
         assert eventos == [("embedding", "Pergunta de teste")]
     elif falha == "conhecimento":

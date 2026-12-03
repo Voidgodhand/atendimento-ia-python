@@ -33,6 +33,16 @@ services:
       retries: 10
       start_period: 5s
 
+  mongo:
+    image: mongo:8.0
+    volumes:
+      - atendimento_mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
   api:
     build: .
     image: atendimento-ia-python:local
@@ -46,9 +56,15 @@ services:
       EMBEDDING_DIMENSOES: ${EMBEDDING_DIMENSOES:-1536}
       CONHECIMENTO_MCP_URL: http://conhecimento:8001/mcp
       DATABASE_URL: postgresql://${POSTGRES_USER:-atendimento}:${POSTGRES_PASSWORD:-atendimento_dev}@db:5432/${POSTGRES_DB:-conhecimento}
+      MONGODB_URL: ${MONGODB_URL:-mongodb://mongo:27017}
+      MONGODB_DATABASE: ${MONGODB_DATABASE:-atendimento}
+      MONGODB_COLLECTION: ${MONGODB_COLLECTION:-interacoes}
     depends_on:
       conhecimento:
+        condition: service_healthy
+      mongo:
         condition: service_healthy
 
 volumes:
   conhecimento_pgdata:
+  atendimento_mongo_data:
